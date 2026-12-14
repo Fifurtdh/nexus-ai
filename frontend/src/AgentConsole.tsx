@@ -13,13 +13,53 @@ type AgentEvent = {
 type TaskInfo = {
   task_id: string;
   status: string;
-  summary: Record<string, unknown> | null;
+  summary: TaskSummaryData | null;
   error: string | null;
+};
+
+type TaskSummaryData = {
+  task_id: string;
+  status: string;
+  instruction: string;
+  steps: Array<{
+    step: number;
+    action: { tool: string; target?: { name?: string | null; text?: string | null } | null; value?: string | null };
+    result: { success: boolean; message: string; error?: string | null };
+  }>;
+  final_message: string;
+  total_actions: number;
 };
 
 const API_BASE = (import.meta.env.VITE_AGENT_API || 'http://localhost:8000').replace(/\/$/, '');
 const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
 const terminalStatuses = new Set(['completed', 'failed', 'stopped']);
+
+function TaskReport({ summary, events }: { summary: TaskSummaryData; events: AgentEvent[] }) {
+  const approvalEvents = events.filter((event) => event.event === 'awaiting_approval');
+  const approvals = approvalEvents.map((approval) => {
+    const outcome = events.find((event) => event.step === approval.step &&
+      (event.event === 'action_completed' || event.event === 'action_failed'));
+    const decision = outcome?.status === 'rejected' ? 'Declined' : outcome ? 'Approved' : 'Pending';
+    return { ...approval, decision };
+  });
+  const recoveries = events.filter((event) => event.event === 'recovery_started');
+
+  return (
+    <div className="readable-report">
+      <div className="report-status-row"><span>Status</span><b className={`status-pill status-${summary.status}`}>{summary.status.replaceAll('_', ' ')}</b></div>
+      <section className="report-answer"><h3>Final answer</h3><p>{summary.final_message || 'The task ended without a final message.'}</p></section>
+      <section className="report-section"><h3>Steps <span>{summary.total_actions}</span></h3>
+        {summary.steps.length ? <ol className="report-steps">{summary.steps.map((step) => {
+          const label = step.action.target?.name || step.action.target?.text || step.action.value;
+          return <li className="report-step" key={step.step}><span className={`report-step-icon ${step.result.success ? 'step-success' : 'step-failure'}`} aria-label={step.result.success ? 'Succeeded' : 'Failed'}>{step.result.success ? '✓' : '×'}</span><div><div className="report-step-title"><b>Step {step.step}</b><span>{step.result.success ? 'Succeeded' : 'Failed'}</span></div><p><strong>{step.action.tool.replaceAll('_', ' ')}</strong>{label ? ` · ${label}` : ''}</p><small>{step.result.error || step.result.message}</small></div></li>;
+        })}</ol> : <p className="report-note">No browser actions were completed.</p>}
+      </section>
+      <section className="report-section"><h3>Approvals <span>{approvals.length}</span></h3>{approvals.length ? <ul className="report-events">{approvals.map((approval, index) => <li key={`${approval.step}-${index}`}><b className={`approval-${approval.decision.toLowerCase()}`}>{approval.decision}</b><span>Step {approval.step} · {approval.description}</span></li>)}</ul> : <p className="report-note">No approval requests.</p>}</section>
+      <section className="report-section"><h3>Recoveries <span>{recoveries.length}</span></h3>{recoveries.length ? <ul className="report-events">{recoveries.map((recovery, index) => <li key={`${recovery.step}-${index}`}><b>Step {recovery.step}</b><span>{recovery.description}</span></li>)}</ul> : <p className="report-note">No recovery actions.</p>}</section>
+      <details className="raw-summary"><summary>Raw JSON</summary><pre className="summary-json">{JSON.stringify(summary, null, 2)}</pre></details>
+    </div>
+  );
+}
 
 function websocketUrl(taskId: string) {
   const base = new URL(API_BASE);
@@ -148,7 +188,7 @@ export default function AgentConsole() {
         </section>
       </section>
 
-      {task && <section className="results-grid" aria-label="Task output"><div className="panel result-panel"><div className="panel-heading"><div><p className="eyebrow">BROWSER VIEW</p><h2>Latest screenshot</h2></div><span className="panel-index">LIVE CAPTURE</span></div>{screenshotVersion > 0 ? <img className="screenshot" src={screenshotUrl} alt="Latest screenshot captured by the agent browser" onError={(e) => { e.currentTarget.hidden = true; }} /> : <div className="screenshot-empty">A browser capture will appear after the first action.</div>}</div><div className="panel result-panel"><div className="panel-heading"><div><p className="eyebrow">SESSION RESULT</p><h2>Summary</h2></div></div>{task.summary ? <pre className="summary-json">{JSON.stringify(task.summary, null, 2)}</pre> : task.error ? <p className="error-message">{task.error}</p> : <div className="screenshot-empty">The task summary will appear when the session ends.</div>}</div></section>}
+      {task && <section className="results-grid" aria-label="Task output"><div className="panel result-panel"><div className="panel-heading"><div><p className="eyebrow">BROWSER VIEW</p><h2>Latest screenshot</h2></div><span className="panel-index">LIVE CAPTURE</span></div>{screenshotVersion > 0 ? <img className="screenshot" src={screenshotUrl} alt="Latest screenshot captured by the agent browser" onError={(e) => { e.currentTarget.hidden = true; }} /> : <div className="screenshot-empty">A browser capture will appear after the first action.</div>}</div><div className="panel result-panel"><div className="panel-heading"><div><p className="eyebrow">SESSION RESULT</p><h2>Task report</h2></div></div>{task.summary ? <TaskReport summary={task.summary} events={events} /> : task.error ? <p className="error-message">{task.error}</p> : <div className="screenshot-empty">The task report will appear when the session ends.</div>}</div></section>}
 
       <footer className="footer"><span>NEXUS / AGENT</span><span>CONTROLLED AUTOMATION · HUMAN APPROVAL REQUIRED</span></footer>
     </main>

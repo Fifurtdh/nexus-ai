@@ -6,8 +6,8 @@ from playwright.async_api import Error as PlaywrightError, Page
 
 from ..agent.schemas import PageElement, PageObservation
 
-MAX_INSPECTED_ELEMENTS = 60
-MAX_VISIBLE_TEXT_CHARS = 3000
+MAX_INSPECTED_ELEMENTS = 150
+MAX_VISIBLE_TEXT_CHARS = 6000
 
 # Static, read-only/tagging inspection script; never executes dynamic or AI-supplied JS.
 _INSPECT_DOM_SCRIPT = """
