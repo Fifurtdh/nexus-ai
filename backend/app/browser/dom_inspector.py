@@ -166,6 +166,11 @@ _INSPECT_DOM_SCRIPT = """
         const text = inferText(el, role);
         const index = `e${collected.length + 1}`;
         el.setAttribute('data-nexus-idx', index);
+        const context = el.closest('article, tr, [role="row"], [role="listitem"], li, [class*="card" i]')
+            || el.parentElement;
+        const nearbyText = context
+            ? normalize(context.innerText || context.textContent)?.slice(0, 100) || null
+            : null;
 
         collected.push({
             index,
@@ -173,6 +178,7 @@ _INSPECT_DOM_SCRIPT = """
             name,
             text,
             placeholder,
+            nearby_text: nearbyText,
         });
     }
 
@@ -223,6 +229,7 @@ async def inspect(page: Page) -> PageObservation:
             name=item.get("name"),
             text=item.get("text"),
             placeholder=item.get("placeholder"),
+            nearby_text=item.get("nearby_text"),
         )
         for item in raw_elements
         if isinstance(item, dict)

@@ -29,6 +29,7 @@ class Target(BaseModel):
     role: str | None = None
     name: str | None = None
     text: str | None = None
+    index: str | None = None
 
 
 class AgentAction(BaseModel):
@@ -49,6 +50,8 @@ class PageElement(BaseModel):
     name: str | None = None
     text: str | None = None
     placeholder: str | None = None
+    index: str | None = None
+    nearby_text: str | None = None
 
 
 class PageObservation(BaseModel):

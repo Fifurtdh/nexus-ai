@@ -112,6 +112,17 @@ def _action_signature(action: AgentAction) -> tuple[str, str, str, str, str | No
 
 def _target_matches_element(target: Target, element: PageElement) -> bool:
     """Check whether a Target matches an observed PageElement without inventing elements."""
+    if target.index is not None:
+        if element.index != target.index:
+            return False
+        if target.role and _normalize_optional(element.role) != _normalize_optional(target.role):
+            return False
+        if target.name and _normalize_optional(element.name) != _normalize_optional(target.name):
+            return False
+        if target.text and _normalize_optional(element.text) != _normalize_optional(target.text):
+            return False
+        return True
+
     has_role = bool(_normalize_optional(target.role))
     has_name = bool(_normalize_optional(target.name))
     has_text = bool(_normalize_optional(target.text))

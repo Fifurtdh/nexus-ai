@@ -90,17 +90,70 @@ class BrowserExecutor:
 
     @staticmethod
     def _extract_index_token(target: Target) -> str | None:
-        explicit_index = getattr(target, "index", None)
+        explicit_index = target.index
         if isinstance(explicit_index, str):
             match = _INDEX_TOKEN_RE.match(explicit_index)
             if match:
                 return match.group(1).lower()
-        for candidate in (target.name, target.text):
-            if candidate:
-                match = _INDEX_TOKEN_RE.match(candidate)
-                if match:
-                    return match.group(1).lower()
+            raise _MissingTargetError(f"Invalid target index {explicit_index!r}.")
         return None
+
+    @staticmethod
+    async def _indexed_element_matches(locator: Locator, target: Target) -> bool:
+        """Verify an indexed node still has the observed role and accessible name."""
+        if not target.role and not target.name:
+            return False
+        actual = await locator.evaluate(
+            """el => {
+                const clean = value => {
+                    if (!value) return null;
+                    const text = String(value).replace(/\\s+/g, ' ').trim();
+                    return text || null;
+                };
+                const explicitRole = clean(el.getAttribute('role'));
+                const tag = el.tagName.toLowerCase();
+                let role = explicitRole ? explicitRole.toLowerCase() : null;
+                if (!role) {
+                    if (tag === 'a') role = 'link';
+                    else if (tag === 'button') role = 'button';
+                    else if (tag === 'textarea') role = 'textbox';
+                    else if (tag === 'select') role = el.multiple || el.size > 1 ? 'listbox' : 'combobox';
+                    else if (tag === 'input') {
+                        const type = (el.getAttribute('type') || 'text').toLowerCase();
+                        role = ['submit', 'button', 'reset'].includes(type) ? 'button'
+                            : type === 'search' ? 'searchbox'
+                            : type === 'checkbox' ? 'checkbox'
+                            : type === 'radio' ? 'radio' : 'textbox';
+                    }
+                }
+                let name = clean(el.getAttribute('aria-label'));
+                if (!name) {
+                    const ids = clean(el.getAttribute('aria-labelledby'));
+                    if (ids) name = ids.split(/\\s+/).map(id => document.getElementById(id))
+                        .filter(Boolean).map(ref => clean(ref.innerText || ref.textContent))
+                        .filter(Boolean).join(' ') || null;
+                }
+                if (!name && el.labels && el.labels.length) {
+                    name = Array.from(el.labels).map(label => clean(label.innerText || label.textContent))
+                        .filter(Boolean).join(' ') || null;
+                }
+                if (!name && tag === 'input' && ['submit', 'button', 'reset'].includes(
+                    (el.getAttribute('type') || 'text').toLowerCase()))
+                    name = clean(el.value);
+                if (!name && (role === 'button' || role === 'link'))
+                    name = clean(el.innerText || el.textContent);
+                if (!name && (role === 'button' || role === 'link'))
+                    name = clean(el.querySelector('img[alt]')?.getAttribute('alt'));
+                if (!name) name = clean(el.getAttribute('title'));
+                if (name) name = name.slice(0, 200);
+                return {role, name};
+            }"""
+        )
+        if target.role and (actual.get("role") or "").lower() != target.role.strip().lower():
+            return False
+        if target.name and actual.get("name") != target.name:
+            return False
+        return True
 
     async def _check_locator_pair(
         self,
@@ -145,6 +198,10 @@ class BrowserExecutor:
             idx_count = await idx_locator.count()
             if idx_count == 1:
                 resolved = idx_locator.first
+                if not await self._indexed_element_matches(resolved, target):
+                    raise _MissingTargetError(
+                        f"Target index [{index_token}] is stale or its role/name no longer match."
+                    )
                 if await resolved.is_disabled():
                     raise _DisabledTargetError(
                         f"Target element [{index_token}] is disabled."
@@ -154,6 +211,9 @@ class BrowserExecutor:
                 raise _AmbiguousTargetError(
                     f"Ambiguous target index [{index_token}]: matched {idx_count} elements."
                 )
+            raise _MissingTargetError(
+                f"Target index [{index_token}] is stale or no longer present."
+            )
 
         lookup_label = (target.name or target.text or "").strip()
         lookup_text = (target.text or target.name or "").strip()
