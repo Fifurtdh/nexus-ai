@@ -30,6 +30,28 @@ type TaskSummaryData = {
   total_actions: number;
 };
 
+type SpeechRecognitionLike = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: SpeechResultEventLike) => void) | null;
+  onerror: ((event: SpeechErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+type SpeechResultEventLike = {
+  results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }>;
+};
+
+type SpeechErrorEventLike = { error: string };
+
+type SpeechWindow = Window & {
+  SpeechRecognition?: new () => SpeechRecognitionLike;
+  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+};
+
 const API_BASE = (import.meta.env.VITE_AGENT_API || 'http://localhost:8000').replace(/\/$/, '');
 const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
 const terminalStatuses = new Set(['completed', 'failed', 'stopped']);
@@ -47,7 +69,7 @@ function TaskReport({ summary, events }: { summary: TaskSummaryData; events: Age
   return (
     <div className="readable-report">
       <div className="report-status-row"><span>Status</span><b className={`status-pill status-${summary.status}`}>{summary.status.replaceAll('_', ' ')}</b></div>
-      <section className="report-answer"><h3>Final answer</h3><p>{summary.final_message || 'The task ended without a final message.'}</p></section>
+      <section className="report-answer"><div className="report-answer-heading"><h3>Final answer</h3><ReadResultButton text={summary.final_message || 'The task ended without a final message.'} /></div><p>{summary.final_message || 'The task ended without a final message.'}</p></section>
       <section className="report-section"><h3>Steps <span>{summary.total_actions}</span></h3>
         {summary.steps.length ? <ol className="report-steps">{summary.steps.map((step) => {
           const label = step.action.target?.name || step.action.target?.text || step.action.value;
@@ -59,6 +81,39 @@ function TaskReport({ summary, events }: { summary: TaskSummaryData; events: Age
       <details className="raw-summary"><summary>Raw JSON</summary><pre className="summary-json">{JSON.stringify(summary, null, 2)}</pre></details>
     </div>
   );
+}
+
+function ReadResultButton({ text }: { text: string }) {
+  const [speaking, setSpeaking] = useState(false);
+  const [message, setMessage] = useState('');
+  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+
+  useEffect(() => () => window.speechSynthesis?.cancel(), []);
+
+  function toggleSpeech() {
+    if (!('speechSynthesis' in window)) {
+      setMessage('Speech playback is not supported in this browser.');
+      return;
+    }
+    if (speaking) {
+      window.speechSynthesis.cancel();
+      setSpeaking(false);
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => {
+      setSpeaking(false);
+      setMessage('The result could not be read aloud.');
+    };
+    utteranceRef.current = utterance;
+    setMessage('');
+    setSpeaking(true);
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  }
+
+  return <div className="read-aloud-wrap"><button className="read-aloud-button" type="button" onClick={toggleSpeech}>{speaking ? 'Stop reading' : 'Read result aloud'}</button>{message && <span role="status">{message}</span>}</div>;
 }
 
 function websocketUrl(taskId: string) {
@@ -75,10 +130,72 @@ export default function AgentConsole() {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [isListening, setIsListening] = useState(false);
+  const [voiceMessage, setVoiceMessage] = useState('');
   const [screenshotVersion, setScreenshotVersion] = useState(0);
   const socketRef = useRef<WebSocket | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const instructionBeforeVoiceRef = useRef('');
 
-  useEffect(() => () => socketRef.current?.close(), []);
+  useEffect(() => {
+    if (window.location.hash !== '#/agent') window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/agent`);
+    const onHashChange = () => {
+      if (window.location.hash !== '#/agent') window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/agent`);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      recognitionRef.current?.stop();
+      window.speechSynthesis?.cancel();
+      socketRef.current?.close();
+    };
+  }, []);
+
+  function toggleListening() {
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      return;
+    }
+    const SpeechRecognition = (window as SpeechWindow).SpeechRecognition || (window as SpeechWindow).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setVoiceMessage('Voice input is not supported in this browser. Try a browser with Web Speech API support.');
+      return;
+    }
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = navigator.language || 'en-US';
+      instructionBeforeVoiceRef.current = instruction.trim();
+      recognition.onresult = (event) => {
+        const transcript = Array.from(event.results).map((result) => result[0].transcript).join(' ').trim()
+          .replace(/^\s*hey\s+jarvis\b[\s,.:;!?-]*/i, '').trim();
+        const prefix = instructionBeforeVoiceRef.current;
+        setInstruction([prefix, transcript].filter(Boolean).join(prefix && transcript ? ' ' : ''));
+      };
+      recognition.onerror = (event) => {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setVoiceMessage('Microphone access was denied. Allow microphone access in your browser settings, then try again.');
+        } else if (event.error === 'audio-capture') {
+          setVoiceMessage('No microphone was found. Connect or enable a microphone, then try again.');
+        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+          setVoiceMessage('Voice input could not start. Check your microphone and try again.');
+        }
+      };
+      recognition.onend = () => {
+        recognitionRef.current = null;
+        setIsListening(false);
+      };
+      recognitionRef.current = recognition;
+      setVoiceMessage('');
+      setIsListening(true);
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      setIsListening(false);
+      setVoiceMessage('Microphone access could not start. Check browser permissions and try again.');
+    }
+  }
 
   async function refreshTask(taskId: string) {
     const response = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(taskId)}`);
@@ -156,7 +273,7 @@ export default function AgentConsole() {
   return (
     <main className="app-shell">
       <header className="topbar">
-        <a className="wordmark" href="#top" aria-label="Nexus Agent home"><span className="wordmark-icon">N</span>NEXUS<span className="wordmark-accent">/</span>AGENT</a>
+        <a className="wordmark" href="#/agent" aria-label="Nexus Agent home"><span className="wordmark-icon">N</span>NEXUS<span className="wordmark-accent">/</span>AGENT</a>
         <div className="connection-state"><span className="connection-dot" /> LIVE AGENT CONSOLE</div>
       </header>
 
@@ -170,8 +287,10 @@ export default function AgentConsole() {
         <div className="task-panel panel">
           <div className="panel-heading"><div><p className="eyebrow">NEW SESSION</p><h2>What should I do?</h2></div><span className="panel-index">01 / TASK</span></div>
           <form onSubmit={submitTask}>
-            <label htmlFor="instruction">Task instruction</label>
-            <textarea id="instruction" required rows={4} placeholder="Example: Find the lowest priced laptop and add it to the cart." value={instruction} onChange={(e) => setInstruction(e.target.value)} disabled={busy} />
+            <div className="instruction-label-row"><label htmlFor="instruction">Task instruction</label><button className={`mic-button ${isListening ? 'mic-listening' : ''}`} type="button" onClick={toggleListening} aria-pressed={isListening}><span aria-hidden="true">{isListening ? '■' : '●'}</span>{isListening ? 'Stop listening' : 'Use microphone'}</button></div>
+            {isListening && <p className="listening-state" role="status"><span className="listening-pulse" /> Listening — speak your task. Select Stop listening when finished.</p>}
+            <textarea id="instruction" required rows={4} placeholder="Example: Find the lowest priced laptop and add it to the cart." value={instruction} onChange={(e) => setInstruction(e.target.value)} disabled={busy || isListening} />
+            {voiceMessage && <p className="voice-message" role="status">{voiceMessage}</p>}
             <label htmlFor="start-url">Starting website</label>
             <input id="start-url" type="url" required value={startUrl} onChange={(e) => setStartUrl(e.target.value)} disabled={busy} />
             <button className="button button-primary start-button" type="submit" disabled={busy || !instruction.trim() || !startUrl.trim()}>{busy ? 'Agent is working…' : 'Start task'}<span aria-hidden="true">↗</span></button>
